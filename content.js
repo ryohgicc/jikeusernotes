@@ -198,5 +198,5 @@
       childList: true, subtree: true, characterData: true,
       attributes: true, attributeFilter: ['href']
     });
-  }).catch(error => { if (contextAlive()) console.error('[即刻私人备注] 无法读取备注，请刷新页面。', error); });
+  }).catch(error => { if (contextAlive()) console.error('[即刻智能插件] 无法读取备注，请刷新页面。', error); });
 })();

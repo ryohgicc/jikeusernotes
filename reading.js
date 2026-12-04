@@ -5,10 +5,11 @@
   const prefix = 'jkn.reading.';
   const settingsKey = 'jkn.settings';
   const resetKey = 'jkn.readingResetAt';
-  const defaults = { restoreReading: false, showReadingNotice: true, readingExpiryEnabled: true, readingMaxAgeHours: 24 };
+  const defaults = { showReadingChoices: true, showReadingNotice: true, readingExpiryEnabled: true, readingMaxAgeHours: 24 };
   let settings = { ...defaults };
   let state = null;
   let notice;
+  let chooser;
   let loadingView;
   let divider;
   let noticeTimer;
@@ -18,9 +19,8 @@
   let previousPath = location.pathname;
   let previousSearch = location.search;
   let nativeReturnRoute = null;
-  let visit = 0;
   let lastRoute = route();
-  const automaticAttempts = new Set();
+  const visits = new Map();
   let updateTimer;
   let stopped = false;
 
@@ -89,7 +89,7 @@
     const root = rootForPage();
     const tools = document.querySelector('[data-jkn-floating]')?.shadowRoot;
     const active = !!(user && route() && root && !document.hidden && document.hasFocus() &&
-      !state?.loading && !state?.job && !document.querySelector('[data-jkn-reading-mask], [data-jkn-editor]') &&
+      !state?.loading && !state?.job && !chooser && !document.querySelector('[data-jkn-reading-mask], [data-jkn-editor]') &&
       !tools?.querySelector('.overlay.open'));
     if (!active) return { account: user, active: false, ids: [] };
     const box = bounds(root);
@@ -113,18 +113,33 @@
       return rect.bottom > box.top + 1 && rect.top < box.bottom;
     });
     if (!visible || box.height === 0) return null;
+    const publishedAt = Number(visible.dataset.jknPublishedAt);
     return {
       version: 1, id: visible.getAttribute('data-jkn-post'),
       offset: visible.getBoundingClientRect().top - box.top,
-      top: s.root.scrollTop, savedAt: Date.now()
+      top: s.root.scrollTop, savedAt: Date.now(), visitId: s.visit.id, visitedAt: s.visit.startedAt,
+      ...(validTime(publishedAt) ? { publishedAt } : {})
     };
   }
 
+  function validTime(value) {
+    return Number.isFinite(value) && Math.abs(value) <= 8640000000000000;
+  }
+
   function validRecord(record) {
-    return record?.version === 1 && /^[a-zA-Z0-9_-]{1,128}$/.test(record.id) &&
+    return record?.version === 1 && typeof record.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(record.id) &&
       Number.isFinite(record.top) && record.top >= 0 &&
       Number.isFinite(record.offset) && Math.abs(record.offset) < 100000 &&
-      Number.isFinite(record.savedAt);
+      validTime(record.savedAt);
+  }
+
+  function readingRecords(value) {
+    return [value, ...(Array.isArray(value?.previous) ? value.previous.slice(0, 2) : [])]
+      .filter(validRecord).map(({ previous, ...record }) => record);
+  }
+
+  function visitTime(record) {
+    return validTime(record.visitedAt) ? record.visitedAt : record.savedAt;
   }
 
   function maxAgeHours(value) {
@@ -135,7 +150,7 @@
   }
 
   function normalizeSettings(value) {
-    return { ...defaults, ...value, restoreReading: value?.restoreReading === true, readingMaxAgeHours: maxAgeHours(value) };
+    return { ...defaults, ...value, readingMaxAgeHours: maxAgeHours(value) };
   }
 
   function contextAlive() {
@@ -151,6 +166,7 @@
     clearTimeout(saveTimer);
     cancel(state);
     state = null;
+    hideChooser();
     hideNotice();
     clearDivider();
     dispatchEvent(new Event('jkn-context-expired'));
@@ -161,19 +177,21 @@
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local') return;
         if (changes[settingsKey]) {
-          const wasRestoring = settings.restoreReading;
           settings = normalizeSettings(changes[settingsKey].newValue);
-          if (wasRestoring && !settings.restoreReading) {
-            cancel(state); clearTimeout(saveTimer); hideNotice(); clearDivider();
+          if (chooser) {
+            hideChooser();
+            if (settings.showReadingChoices !== false) showChooser(state);
           }
-          if (!wasRestoring && settings.restoreReading) restoreCurrent();
-          if (state?.job && expired(state.record)) cancel(state);
           if (!settings.showReadingNotice && !state?.job) hideNotice();
           update();
         }
         if (changes[resetKey]) {
           resetGeneration += 1; clearTimeout(saveTimer); cancel(state);
-          if (state) { state.loading = false; state.snapshot = null; state.canSave = false; state.interacted = false; }
+          if (state) {
+            state.loading = false; state.snapshot = null; state.canSave = false;
+            state.interacted = false; state.records = []; state.visit.offered = true;
+          }
+          hideChooser();
           hideNotice(); clearDivider();
         }
       });
@@ -203,13 +221,88 @@
 
   function persist(s) {
     if (stopped || !s?.snapshot || !s.canSave) return;
-    storageSet({ [s.key]: s.snapshot }).catch(() => {});
+    const record = s.snapshot;
+    if (s.queuedSnapshot === record) return;
+    s.queuedSnapshot = record;
+    const generation = resetGeneration;
+    navigator.locks.request(s.key, async () => {
+      if (stopped || generation !== resetGeneration) return;
+      const data = await storageGet([s.key, resetKey]);
+      if (stopped || generation !== resetGeneration || data[resetKey] >= record.savedAt) return;
+      const records = readingRecords(data[s.key]);
+      const current = records.find(item => item.visitId === record.visitId);
+      if (current?.savedAt > record.savedAt) return;
+      const recent = [record, ...records.filter(item => item.visitId !== record.visitId)]
+        .sort((left, right) => visitTime(right) - visitTime(left) || right.savedAt - left.savedAt).slice(0, 3);
+      const [latest, ...previous] = recent;
+      await storageSet({ [s.key]: { ...latest, previous } });
+    }).catch(() => { if (s.queuedSnapshot === record) s.queuedSnapshot = null; });
   }
 
   function sample(s) {
-    if (state !== s || s.job || !s.root || !s.canSave || keyNow() !== s.key || document.hidden) return;
+    if (state !== s || s.job || !s.root || !s.canSave || keyNow() !== s.key || document.hidden || chooser) return;
     const next = snapshot(s);
     if (next) s.snapshot = next;
+  }
+
+  function hideChooser() {
+    chooser?.dialog.close();
+    chooser?.host.remove();
+    chooser = null;
+  }
+
+  function showChooser(s) {
+    if (location.pathname !== '/following' || route() !== '/following') return;
+    const host = document.createElement('div');
+    host.dataset.jknReadingUi = '';
+    host.dataset.jknReadingChoices = '';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = `<style>
+      dialog { color-scheme: light dark; box-sizing: border-box; width: min(420px, calc(100% - 32px));
+        max-height: calc(100dvh - 32px); padding: 24px; border: 1px solid #e5e1d8; border-radius: 20px;
+        background: #fffdf7; color: #24211c; box-shadow: 0 16px 64px #0003; font: 14px/1.5 system-ui, sans-serif; }
+      dialog::backdrop { background: #25211980; }
+      h2 { margin: 0 0 16px; font-size: 22px; }
+      button { box-sizing: border-box; display: block; width: 100%; padding: 10px 14px; border-radius: 10px;
+        color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      button:focus-visible { outline: 2px solid #886400; outline-offset: 2px; }
+      #latest { border: 1px solid #f2cb48; background: #ffdf6b; color: #302400; font-weight: 650; }
+      #history { display: grid; gap: 8px; margin-top: 12px; }
+      #history:empty { display: none; }
+      #history button { border: 1px solid #e5e1d8; background: transparent; }
+      #history button:hover { background: #8881; }
+      small { display: block; font-size: 12px; opacity: .78; }
+      @media (prefers-color-scheme: dark) {
+        dialog { background: #24221e; color: #fff5e2; }
+        dialog, #history button { border-color: #585144; }
+        button:focus-visible { outline-color: #ffdf6b; }
+      }
+    </style><dialog aria-labelledby="reading-title"><h2 id="reading-title">从哪里开始浏览？</h2>
+      <button type="button" id="latest" autofocus>从最新一条开始</button><div id="history"></div></dialog>`;
+    const dialog = shadow.querySelector('dialog');
+    const format = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+    for (const record of s.records.filter(item => !expired(item))) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      const published = document.createElement('span');
+      published.textContent = validTime(record.publishedAt) ? `动态发布于 ${format.format(record.publishedAt)}` : '动态发布时间未知';
+      const browsed = document.createElement('small');
+      browsed.textContent = `访问于 ${format.format(visitTime(record))}`;
+      button.append(published, browsed);
+      button.addEventListener('click', () => begin(s, record));
+      shadow.querySelector('#history').append(button);
+    }
+    function startLatest() {
+      if (state !== s || keyNow() !== s.key) return;
+      if (s.root) setTop(s.root, 0);
+      s.canSave = s.records.length === 0;
+      hideChooser();
+    }
+    shadow.querySelector('#latest').addEventListener('click', startLatest);
+    dialog.addEventListener('cancel', event => { event.preventDefault(); startLatest(); });
+    document.documentElement.append(host);
+    chooser = { host, dialog };
+    dialog.showModal();
   }
 
   function hideNotice() {
@@ -359,7 +452,7 @@
       s.snapshot = null;
       s.job = { began: Date.now(), pausedAt: document.hidden ? Date.now() : null,
         startTop: resume.startTop, steps: 0, nextStep: 0, searched: true, fromStart: resume.fromStart,
-        seen: resume.seen, manual: true, maskShown: true };
+        seen: resume.seen };
       showNotice('正在继续查找上次阅读位置…', '取消', () => cancel(s, true), true);
       // Allow the opaque mask to paint before returning to the search cursor.
       s.job.resumeTop = resume.top;
@@ -377,17 +470,7 @@
     for (const node of list) job.seen.add(node.getAttribute('data-jkn-post'));
     loadingView?.update({ phase: target ? 'align' : job.stalledAt ? 'load' : 'search', seen: job.seen.size,
       seconds: Math.floor(age / 1000), paused: false });
-    if (!job.manual && !job.controlled && s.root.scrollTop > 4) {
-      cancel(s);
-      return;
-    }
-    if (age < 800) return; // Observe native restoration before showing a mask.
-    if (!job.maskShown) {
-      job.maskShown = true;
-      showNotice('正在查找上次阅读位置…', '取消', () => cancel(s, true), true);
-      return; // Paint the opaque mask before the first controlled scroll.
-    }
-    job.controlled = true;
+    if (age < 100) return;
     if (job.resumeTop !== undefined) {
       setTop(s.root, job.resumeTop);
       delete job.resumeTop;
@@ -438,26 +521,22 @@
     job.nextStep = now + (job.stalledAt ? 800 : 160);
   }
 
-  function begin(s, record, manual = false) {
+  function begin(s, record) {
     if (stopped || state !== s || keyNow() !== s.key) return;
     s.loading = false;
-    s.record = validRecord(record) ? record : null;
-    if (!manual && s.skipAutoRestore) { s.canSave = !!s.interacted; return; }
-    if (!settings.restoreReading && !manual) { s.canSave = !s.record || s.interacted; return; }
-    if (!s.record || s.interacted) { s.canSave = true; return; }
-    const attempt = `${visit}:${s.key}`;
-    if (!manual && automaticAttempts.has(attempt)) { s.canSave = false; return; }
-    if (!manual) automaticAttempts.add(attempt);
-    // Jike may have already restored its feed when this script starts. Keep
-    // the native position and avoid starting a second animated search.
-    if (!manual && s.root?.scrollTop > 4) { s.canSave = false; return; }
-    // Keep stale bookmarks unchanged until the user actually browses again.
-    if (s.record && expired(s.record) && !s.interacted && !manual) { s.record = null; s.canSave = false; return; }
+    if (!record) return;
+    hideChooser();
+    clearTimeout(saveTimer);
+    clearDivider();
+    s.record = record;
+    s.canSave = false;
+    s.snapshot = null;
+    s.interacted = false;
     s.job = {
       began: Date.now(), pausedAt: document.hidden ? Date.now() : null,
-      startTop: s.root?.scrollTop || 0, steps: 0, nextStep: 0, manual, maskShown: manual
+      startTop: s.root?.scrollTop || 0, steps: 0, nextStep: 0
     };
-    if (manual) showNotice('正在查找上次阅读位置…', '取消', () => cancel(s, true), true);
+    showNotice('正在查找上次阅读位置…', '取消', () => cancel(s, true), true);
   }
 
   function restoreCurrent() {
@@ -473,7 +552,7 @@
     const current = state;
     const generation = resetGeneration;
     storageGet(current.key).then(data => {
-      if (generation === resetGeneration) begin(current, data[current.key], true);
+      if (generation === resetGeneration) begin(current, readingRecords(data[current.key])[0]);
     }).catch(() => { if (state === current) current.loading = false; });
   }
 
@@ -483,7 +562,12 @@
     const currentPath = location.pathname;
     const currentSearch = location.search;
     const currentRoute = route();
-    if (currentRoute !== lastRoute) { visit++; lastRoute = currentRoute; automaticAttempts.clear(); }
+    if (chooser && (currentPath !== '/following' || currentRoute !== '/following')) hideChooser();
+    if (currentRoute !== lastRoute) {
+      if (!isDetailLocation(currentPath, currentSearch) &&
+          !(currentRoute && isDetailLocation(previousPath, previousSearch))) visits.clear();
+      lastRoute = currentRoute;
+    }
     if (currentRoute && isDetailLocation(previousPath, previousSearch)) nativeReturnRoute = currentRoute;
     else if (currentPath !== previousPath || currentSearch !== previousSearch) nativeReturnRoute = null;
     previousPath = currentPath;
@@ -492,16 +576,22 @@
     if ((state?.key || null) !== key) {
       if (state) { persist(state); cancel(state); }
       clearTimeout(saveTimer);
+      hideChooser();
       hideNotice();
       clearDivider();
-      state = key ? { key, loading: true, canSave: false, snapshot: null, root: null,
-        skipAutoRestore: currentRoute === nativeReturnRoute } : null;
+      if (key && !visits.has(key)) visits.set(key, { id: crypto.randomUUID(), startedAt: Date.now(), offered: false });
+      state = key ? { key, loading: true, canSave: false, snapshot: null, root: null, visit: visits.get(key),
+        skipChoice: currentRoute === nativeReturnRoute } : null;
       if (state) nativeReturnRoute = null;
       if (state) {
         const current = state;
         const generation = resetGeneration;
         storageGet(key).then(data => {
-          if (generation === resetGeneration) begin(current, data[key]);
+          if (generation !== resetGeneration || state !== current) return;
+          current.loading = false;
+          current.records = readingRecords(data[key]);
+          current.canSave = !!current.interacted || (!current.skipChoice && current.records.length === 0);
+          update();
         }).catch(() => {
           if (state === current) { current.loading = false; current.canSave = false; }
         });
@@ -511,6 +601,11 @@
     if (!s) return;
     const root = rootForPage();
     if (root !== s.root) s.root = root;
+    if (currentPath === '/following' && root && !document.hidden && !s.loading && s.records &&
+        !s.skipChoice && !s.visit.offered && !s.interacted && !s.job) {
+      s.visit.offered = true;
+      if (settings.showReadingChoices !== false) showChooser(s);
+    }
     if (s.job) {
       const now = Date.now();
       if (document.hidden) {
@@ -543,7 +638,7 @@
       cancel(state, true);
       return;
     }
-    if (!event.isTrusted || isToolEvent(event)) return;
+    if (!event.isTrusted || chooser || isToolEvent(event)) return;
     if (event.type === 'keydown' && (!['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key) ||
       event.target.closest?.('input, textarea, select, [contenteditable="true"]'))) return;
     update();
@@ -587,7 +682,8 @@
   addEventListener('pageshow', event => {
     if (!event.persisted) return;
     cancel(state);
-    if (state) { state.skipAutoRestore = true; state.canSave = false; }
+    hideChooser();
+    if (state) { state.skipChoice = true; state.canSave = false; }
   });
   addEventListener('jkn-restore-reading', restoreCurrent);
   addEventListener('jkn-reading-top', () => {

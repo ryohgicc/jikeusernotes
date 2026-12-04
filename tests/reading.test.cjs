@@ -15,10 +15,11 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function session(seed = {}, autoRestore = true) {
+async function session(seed = {}, startup = 'select') {
   const context = await browser.newContext({ viewport: { width: 1000, height: 720 } });
-  // Existing restoration cases opt in explicitly; the product default is off.
-  const data = structuredClone(autoRestore ? { ...seed, 'jkn.settings': { restoreReading: true, ...(seed['jkn.settings'] || {}) } } : seed);
+  const data = structuredClone(startup === 'disabled' ? {
+    ...seed, 'jkn.settings': { ...seed['jkn.settings'], showReadingChoices: false }
+  } : seed);
   const errors = [];
   await context.exposeBinding('__storageCall', async (_, request) => {
     if (request.method === 'get') {
@@ -57,6 +58,17 @@ async function session(seed = {}, autoRestore = true) {
     await page.addScriptTag({ path: path.join(repo, 'loading-view.js') });
     await page.addScriptTag({ path: path.join(repo, 'reading.js') });
     await page.waitForFunction(() => document.querySelector('[data-jkn-post]'));
+    const key = recordKey(url.split('?')[0] === '/' ? '/following' : url.split('?')[0]);
+    if (startup === 'select' && data['jkn.settings']?.showReadingChoices !== false &&
+        url.split('?')[0] === '/following' && !url.includes('?id=')) {
+      const offer = page.locator('[data-jkn-reading-choices]');
+      if (await page.evaluate(() => !document.hidden && !!document.querySelector('#self'))) {
+        await offer.locator('dialog').waitFor();
+        const first = offer.locator('#history button').first();
+        if (await first.count()) await first.click();
+        else if (!data[key]) await offer.locator('#latest').click();
+      }
+    }
     return page;
   }
   async function close() { await context.close(); assert.deepEqual(errors, [], 'no page exceptions'); }
@@ -71,6 +83,15 @@ async function offset(page, id) {
     const node = [...document.querySelectorAll('[data-jkn-post]')].find(node => node.dataset.jknPost === id);
     return node?.getBoundingClientRect().top - document.querySelector('#viewport').getBoundingClientRect().top;
   }, id);
+}
+
+async function savedPosition(page, key, top) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const record = await page.evaluate(async key => (await chrome.storage.local.get(key))[key], key);
+    if (record?.top === top) return record;
+    await page.waitForTimeout(100);
+  }
+  assert.fail(`expected a saved reading position at ${top}`);
 }
 
 test('records internal scroller anchor; reload with prepended content restores ID and offset', async () => {
@@ -92,8 +113,8 @@ test('records internal scroller anchor; reload with prepended content restores I
   } finally { await s.close(); }
 });
 
-test('default records reading position without auto-restoring; manual restore still works', async () => {
-  const s = await session({}, false);
+test('disabling the chooser still records and allows manual restoration', async () => {
+  const s = await session({}, 'disabled');
   try {
     const page = await s.open();
     await page.locator('#viewport').evaluate(root => root.scrollTo(0, 980));
@@ -111,30 +132,117 @@ test('default records reading position without auto-restoring; manual restore st
   } finally { await s.close(); }
 });
 
-test('SPA departure/return, root redirect alias, separate feeds and account isolation', async () => {
+test('chooser retains three visits, shows both times and restores the selected older position', async () => {
+  const s = await session({ 'jkn.settings': { restoreReading: false } }, 'leave-open');
+  const openedAt = Date.now();
+  const publishedAt = Date.parse('2026-11-20T06:30:00.000Z');
+  try {
+    for (const [index, top] of [450, 750, 1050, 1350].entries()) {
+      const visitedAt = openedAt + index * 60000;
+      const page = await s.open('/following', page => page.clock.setFixedTime(new Date(visitedAt)));
+      await page.getByRole('button', { name: '从最新一条开始' }).click();
+      await page.mouse.move(500, 300);
+      await page.mouse.wheel(0, top - 50);
+      await savedPosition(page, recordKey(), top - 50);
+      await page.mouse.wheel(0, 50);
+      const { previous, ...latest } = await savedPosition(page, recordKey(), top);
+      assert.equal(latest.visitedAt, visitedAt);
+      assert.equal(latest.publishedAt, publishedAt);
+      assert.equal(latest.top, top);
+      assert.equal(previous.length, Math.min(index, 2));
+      await page.close();
+    }
+    const { previous, ...latest } = s.data[recordKey()];
+    const page = await s.open('/following', page => page.clock.setSystemTime(openedAt + 4 * 60000));
+    const choices = page.locator('[data-jkn-reading-choices] #history button');
+    await choices.first().waitFor();
+    assert.equal(await choices.count(), 3);
+    const timeZone = await page.evaluate(() => new Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone });
+    for (const [index, record] of [latest, ...previous].entries()) {
+      const label = await choices.nth(index).innerText();
+      assert.ok(label.includes('动态发布于 ' + time.format(publishedAt)));
+      assert.ok(label.includes('访问于 ' + time.format(record.visitedAt)));
+    }
+    assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 0);
+    assert.equal(await page.locator('[data-jkn-reading-mask]').count(), 0);
+    fs.mkdirSync(path.join(repo, 'test-results'), { recursive: true });
+    await page.screenshot({ path: path.join(repo, 'test-results', 'reading-choices-three.png') });
+    await choices.last().click();
+    await restored(page);
+    assert.ok(Math.abs(await offset(page, previous[1].id) - previous[1].offset) <= 2);
+  } finally { await s.close(); }
+});
+
+test('simultaneous tabs retain both reading visits for the same feed', async () => {
+  const s = await session({}, 'disabled');
+  try {
+    const first = await s.open();
+    const second = await s.open();
+    for (const page of [first, second]) {
+      await page.evaluate(() => Object.defineProperty(document, 'hidden', { get: () => false }));
+      await page.waitForFunction(() => typeof JknReadingStatsFrame === 'function');
+    }
+    await Promise.all([[first, 450], [second, 980]].map(([page, top]) =>
+      page.locator('#viewport').evaluate((root, top) => root.scrollTo(0, top), top)));
+    for (let attempt = 0; attempt < 50 && s.data[recordKey()]?.previous?.length !== 1; attempt++) {
+      await second.waitForTimeout(100);
+    }
+    const { previous, ...latest } = s.data[recordKey()];
+    assert.equal(previous.length, 1);
+    assert.deepEqual(new Set([latest.top, previous[0].top]), new Set([450, 980]));
+    assert.notEqual(latest.visitId, previous[0].visitId);
+  } finally { await s.close(); }
+});
+
+test('SPA departure/return, separate feeds and account isolation', async () => {
   const s = await session({ [recordKey()]: bookmark('post-2', 740, 0) });
   try {
-    const page = await s.open('/');
+    const page = await s.open('/following');
     await restored(page);
     await page.evaluate(() => window.fixture.navigate('/notification'));
     await page.waitForTimeout(300);
     assert.equal(await page.locator('[data-jkn-reading-divider]').count(), 0);
     await page.evaluate(() => window.fixture.navigate('/explore'));
     await page.waitForTimeout(300);
+    assert.equal(await page.locator('[data-jkn-reading-choices]').count(), 0);
     await page.locator('#viewport').evaluate(root => root.scrollTo(0, 450));
     await page.waitForTimeout(700);
     assert.equal(s.data[recordKey('/explore')].id, 'post-1');
     await page.evaluate(() => window.fixture.navigate('/following'));
+    await page.locator('[data-jkn-reading-choices] #history button').first().click();
     await restored(page);
     assert.equal(Math.round(await offset(page, 'post-2')), 0);
     await page.evaluate(() => window.fixture.account('account-b'));
-    await page.waitForTimeout(400);
+    await page.getByRole('button', { name: '从最新一条开始' }).click();
     await page.locator('#viewport').evaluate(root => root.scrollTo(0, 1500));
     await page.waitForTimeout(700);
     assert.equal(s.data[recordKey('/following', 'account-b')].id, 'post-4');
     assert.equal(s.data[recordKey()].id, 'post-2');
     assert.equal(await page.locator('[data-jkn-reading-divider]').count(), 0);
   } finally { await s.close(); }
+});
+
+test('startup chooser only opens on following, including after navigating from another feed', async () => {
+  for (const route of ['/', '/explore', '/u/author', '/following?id=post-2']) {
+    const key = recordKey(route === '/' || route.includes('?') ? '/following' : route);
+    const record = bookmark('post-2', 740);
+    const s = await session({ [key]: record }, 'leave-open');
+    try {
+      const page = await s.open(route);
+      await page.waitForTimeout(450);
+      assert.equal(await page.locator('[data-jkn-reading-choices]').count(), 0, route);
+      assert.equal(await page.locator('[data-jkn-reading-mask]').count(), 0, route);
+      assert.deepEqual(s.data[key], record);
+      if (route === '/explore' || route === '/') {
+        await page.evaluate(() => window.fixture.navigate('/following'));
+        await page.locator('[data-jkn-reading-choices] dialog').waitFor();
+        assert.equal(await page.locator('[data-jkn-reading-choices]').count(), 1);
+        await page.evaluate(() => window.fixture.navigate('/'));
+        await page.locator('[data-jkn-reading-choices]').waitFor({ state: 'detached' });
+      }
+    } finally { await s.close(); }
+  }
 });
 
 test('returning from a detail route keeps the native feed position without extension restore', async () => {
@@ -206,9 +314,9 @@ test('completed restoration is not repeated when the sidebar temporarily remount
   } finally { await s.close(); }
 });
 
-test('native positioning before or shortly after startup does not show an extension animation', async () => {
+test('native positioning remains until a visitor selects where to start', async () => {
   for (const delay of [0, 400]) {
-    const s = await session({ [recordKey()]: bookmark('post-10', 3140) });
+    const s = await session({ [recordKey()]: bookmark('post-10', 3140) }, 'leave-open');
     try {
       const page = await s.open('/following', async page => {
         await page.evaluate(delay => {
@@ -222,9 +330,12 @@ test('native positioning before or shortly after startup does not show an extens
           else document.querySelector('#viewport').scrollTop = 980;
         }, delay);
       });
-      await page.waitForTimeout(2200);
+      await page.locator('[data-jkn-reading-choices] dialog').waitFor();
+      await page.waitForTimeout(600);
       assert.equal(await page.evaluate(() => window.masks), 0);
       assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 980);
+      await page.getByRole('button', { name: '从最新一条开始' }).click();
+      assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 0);
     } finally { await s.close(); }
   }
 });
@@ -248,7 +359,7 @@ test('a replaced extension context stops storage work without page exceptions', 
 });
 
 test('synchronous API invalidation during a save cancels restoration safely', async () => {
-  const s = await session({}, false);
+  const s = await session({}, 'disabled');
   try {
     const page = await s.open();
     await page.evaluate(() => {
@@ -312,8 +423,8 @@ test('reading divider marks a partially read post, follows layout and virtualiza
       const line = document.querySelector('[data-jkn-reading-divider]')?.shadowRoot?.querySelector('[role="separator"]');
       return line && Math.abs(line.getBoundingClientRect().top - 100) <= 2;
     });
-    await page.waitForTimeout(500);
-    assert.ok(Math.abs(s.data[recordKey()].offset + 20) <= 2, 'new bookmark does not move the previous-reading marker');
+    const saved = await savedPosition(page, recordKey(), 760);
+    assert.ok(Math.abs(saved.offset + 20) <= 2, 'new bookmark does not move the previous-reading marker');
 
     await page.evaluate(() => window.fixture.layout(160));
     await page.waitForFunction(() => {
@@ -392,7 +503,7 @@ test('loading view shows actual search activity and adapts to dark mode and redu
   } finally { await s.close(); }
 });
 
-test('manual wheel interrupts automatic restore immediately without later jumping', async () => {
+test('manual wheel interrupts a selected restore immediately without later jumping', async () => {
   const record = bookmark('post-20', 6140);
   const s = await session({ [recordKey()]: record });
   try {
@@ -486,9 +597,9 @@ test('deep pagination continues beyond the old 30 second limit and finds the exa
   } finally { await s.close(); }
 });
 
-test('explicit manual restore can reach a bookmark older than the automatic expiry', async () => {
+test('manual restore can reach a bookmark older than the chooser expiry', async () => {
   const record = { ...bookmark('post-2', 740), savedAt: Date.now() - 30 * 3600000 };
-  const s = await session({ [recordKey()]: record }, false);
+  const s = await session({ [recordKey()]: record }, 'disabled');
   try {
     const page = await s.open();
     await page.waitForTimeout(300);
@@ -520,19 +631,20 @@ test('slow pagination waits beyond the old six-second stall threshold', async ()
   } finally { await s.close(); }
 });
 
-test('settings disable restoration live; clearing reading data preserves notes and cancels jobs', async () => {
-  const s = await session({ [recordKey()]: bookmark('post-10', 3140), 'jkn.note.friend': '朋友' });
+test('settings hide the chooser live; clearing reading data preserves notes and cancels jobs', async () => {
+  const s = await session({ [recordKey()]: bookmark('post-10', 3140), 'jkn.note.friend': '朋友' }, 'leave-open');
   try {
     const page = await s.open();
-    await page.evaluate(() => chrome.storage.local.set({ 'jkn.settings': { restoreReading: false } }));
+    await page.locator('[data-jkn-reading-choices] dialog').waitFor();
+    await page.evaluate(() => chrome.storage.local.set({ 'jkn.settings': { showReadingChoices: false } }));
     await page.waitForTimeout(1000);
     assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 0);
     await page.mouse.move(500, 300);
     await page.mouse.wheel(0, 450);
     await page.waitForTimeout(700);
     assert.equal(s.data[recordKey()].id, 'post-1', 'turning auto restore off still records browsing');
-    await page.evaluate(() => chrome.storage.local.set({ 'jkn.settings': { restoreReading: true } }));
-    await page.waitForTimeout(250);
+    await page.evaluate(() => window.dispatchEvent(new Event('jkn-restore-reading')));
+    await page.locator('[data-jkn-reading-mask]').waitFor();
     await page.evaluate(async () => {
       await chrome.storage.local.set({ 'jkn.readingResetAt': Date.now() });
       await chrome.storage.local.remove('jkn.reading.account-a:/following');
@@ -544,9 +656,9 @@ test('settings disable restoration live; clearing reading data preserves notes a
   } finally { await s.close(); }
 });
 
-test('unsupported routes, missing account and disabled auto restore do not jump', async () => {
+test('unsupported routes, missing account and a disabled chooser do not jump', async () => {
   for (const mode of ['detail', 'account', 'disabled']) {
-    const s = await session({ [recordKey()]: bookmark('post-20', 6140), ...(mode === 'disabled' ? { 'jkn.settings': { restoreReading: false } } : {}) });
+    const s = await session({ [recordKey()]: bookmark('post-20', 6140), ...(mode === 'disabled' ? { 'jkn.settings': { showReadingChoices: false } } : {}) }, 'leave-open');
     try {
       const page = await s.open(mode === 'detail' ? '/u/author/post/123' : '/following', mode === 'account' ? page => page.evaluate(() => document.querySelector('#self').remove()) : undefined);
       await page.waitForTimeout(1000);
@@ -577,7 +689,7 @@ test('reading expiry defaults to 24 hours, obeys hourly limits and supports lega
       } else {
         await page.waitForTimeout(1100);
         assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 0);
-        assert.equal(await page.locator('[data-jkn-reading-ui]').count(), 0);
+        assert.equal(await page.locator('[data-jkn-reading-choices] #history button').count(), 0);
         assert.equal(await page.locator('[data-jkn-reading-divider]').count(), 0);
         // Native scrolling must not renew a stale bookmark without user intent.
         await page.locator('#viewport').evaluate(root => root.scrollTo(0, 450));
@@ -592,29 +704,28 @@ test('24-hour expiry compares elapsed milliseconds without calendar rounding', a
   const now = Date.now();
   for (const extra of [0, 1]) {
     const record = { ...bookmark('post-2', 740), savedAt: now - 24 * 3600000 - extra };
-    const s = await session({ [recordKey()]: record });
+    const s = await session({ [recordKey()]: record }, 'leave-open');
     try {
       const page = await s.open('/following', page => page.clock.setFixedTime(new Date(now)));
-      await page.waitForTimeout(300); // Eligibility is checked at the exact boundary.
-      await page.clock.setFixedTime(new Date(now + 1000)); // End native-position observation.
-      await page.waitForTimeout(300);
-      assert.equal(await page.locator('[data-jkn-reading-ui]').count(), extra === 0 ? 1 : 0);
+      await page.locator('[data-jkn-reading-choices] dialog').waitFor();
+      assert.equal(await page.locator('[data-jkn-reading-choices] #history button').count(), extra === 0 ? 1 : 0);
       assert.deepEqual(s.data[recordKey()], record);
     } finally { await s.close(); }
   }
 });
 
-test('shortening expiry cancels a pending restore; manual browsing creates a fresh bookmark', async () => {
+test('shortening expiry removes an offered record; browsing creates a fresh bookmark', async () => {
   const record = { ...bookmark('post-2', 740), savedAt: Date.now() - 18 * 3600000 };
-  const s = await session({ [recordKey()]: record });
+  const s = await session({ [recordKey()]: record }, 'leave-open');
   try {
     const page = await s.open();
-    await page.waitForTimeout(300);
-    await page.evaluate(() => chrome.storage.local.set({ 'jkn.settings': { restoreReading: true, readingMaxAgeHours: 12 } }));
+    await page.locator('[data-jkn-reading-choices] #history button').waitFor();
+    await page.evaluate(() => chrome.storage.local.set({ 'jkn.settings': { readingMaxAgeHours: 12 } }));
     await page.waitForTimeout(1200);
     assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 0);
-    assert.equal(await page.locator('[data-jkn-reading-ui]').count(), 0);
+    assert.equal(await page.locator('[data-jkn-reading-choices] #history button').count(), 0);
     assert.deepEqual(s.data[recordKey()], record);
+    await page.getByRole('button', { name: '从最新一条开始' }).click();
     await page.mouse.move(500, 300);
     await page.mouse.wheel(0, 450);
     await page.waitForTimeout(800);
@@ -638,6 +749,7 @@ test('a background tab waits until it is visible before spending its restoration
     assert.equal(await page.locator('#viewport').evaluate(root => root.scrollTop), 0);
     await page.clock.resume();
     await page.evaluate(() => { window.testHidden = false; document.dispatchEvent(new Event('visibilitychange')); });
+    await page.locator('[data-jkn-reading-choices] #history button').click();
     await restored(page);
     assert.ok(Math.abs(await offset(page, 'post-2')) <= 2);
     assert.equal(s.data[recordKey()].id, 'post-2');
@@ -645,7 +757,8 @@ test('a background tab waits until it is visible before spending its restoration
 });
 
 test('popup saves settings, clears reading positions and exports notes without reading metadata', async () => {
-  const s = await session({ [recordKey()]: bookmark('post-2', 740), 'jkn.note.friend': '朋友' });
+  const s = await session({ [recordKey()]: bookmark('post-2', 740), 'jkn.note.friend': '朋友',
+    'jkn.ai.config': { baseUrl: 'https://api.example.com/v1', model: 'demo', apiKey: 'secret-key' } });
   try {
     const page = await s.context.newPage();
     const html = fs.readFileSync(path.join(repo, 'popup.html'), 'utf8').replace('<script src="popup.js"></script>', '');
@@ -678,17 +791,19 @@ test('popup saves settings, clears reading positions and exports notes without r
     assert.equal(await page.locator('#reading-max-age').inputValue(), '3');
     await page.locator('#restore-reading').uncheck();
     await page.waitForFunction(() => document.querySelector('#reading-status').textContent.includes('已保存'));
-    assert.equal(s.data['jkn.settings'].restoreReading, false);
+    assert.equal(s.data['jkn.settings'].showReadingChoices, false);
     assert.equal(await page.locator('#reading-expiry').isDisabled(), false);
     assert.equal(await page.locator('#reading-max-age').isDisabled(), false);
     await page.locator('#clear-reading').click();
     await page.waitForFunction(() => document.querySelector('#reading-status').textContent.includes('已清除'));
     assert.equal(s.data[recordKey()], undefined);
     assert.equal(s.data['jkn.note.friend'], '朋友');
-    assert.equal(s.data['jkn.settings'].restoreReading, false);
+    assert.equal(s.data['jkn.settings'].showReadingChoices, false);
     const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#export').click()]);
     const result = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
     assert.deepEqual(result.notes, { 'jkn.note.friend': '朋友' });
+    assert.equal(JSON.stringify(result).includes('secret-key'), false);
+    assert.equal(s.data['jkn.ai.config'].apiKey, 'secret-key');
   } finally { await s.close(); }
 });
 

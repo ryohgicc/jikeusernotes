@@ -33,14 +33,14 @@
         padding: 4px 10px; border: 0; font-size: 22px; line-height: 1; }
       .jkn-settings-panel [data-import-label] { text-align: left; }
     </style>
-    <section class="jkn-settings-panel" aria-label="即刻私人备注设置">
-      <div class="heading"><h1>即刻私人备注</h1><button class="close" type="button" aria-label="关闭">×</button></div>
+    <section class="jkn-settings-panel" aria-label="即刻智能插件设置">
+      <div class="heading"><h1>即刻智能插件</h1><button class="close" type="button" aria-label="关闭">×</button></div>
       <h2>阅读位置</h2>
-      <label class="toggle"><input id="restore-reading" type="checkbox" disabled>自动恢复阅读位置（默认关闭）</label>
-      <p>阅读位置默认会在本机自动记录；打开此开关后，进入信息流时才会自动跳转到上次位置。</p>
+      <label class="toggle"><input id="restore-reading" type="checkbox" disabled>进入关注页时选择浏览位置</label>
+      <p>默认开启，仅在 web.okjike.com/following 弹出，可从最新一条开始，或选择最近三次中的一个位置。</p>
       <label class="toggle"><input id="reading-expiry" type="checkbox" disabled>限制阅读记录有效期</label>
-      <label class="age-setting" for="reading-max-age">超过 <input id="reading-max-age" type="number" min="1" max="8760" step="1" value="24" required disabled> 小时不自动恢复</label>
-      <p>从上次记录时间起计算，默认 24 小时，可设 1～8760 小时。关闭有效期限制后，记录长期有效。</p>
+      <label class="age-setting" for="reading-max-age">有效期 <input id="reading-max-age" type="number" min="1" max="8760" step="1" value="24" required disabled> 小时</label>
+      <p>选择页只显示有效期内的记录。默认 24 小时，可设 1～8760 小时。</p>
       <label class="toggle"><input id="reading-notice" type="checkbox" disabled>显示恢复结果与撤销提示</label>
       <p>支持首页动态、发现、个人主页动态。主动滚动会停止恢复；查找期间可随时取消。</p>
       <button id="clear-reading" type="button" disabled>清除阅读位置</button>
@@ -71,7 +71,9 @@
     }
     async function refreshReadingCount() {
       const data = await chrome.storage.local.get(null);
-      clearReading.textContent = `清除阅读位置（${Object.keys(data).filter(key => key.startsWith(readingPrefix)).length} 条）`;
+      const count = Object.entries(data).filter(([key]) => key.startsWith(readingPrefix))
+        .reduce((total, [, record]) => total + 1 + (record?.previous?.length || 0), 0);
+      clearReading.textContent = `清除阅读位置（${count} 条）`;
     }
     async function getNotes() {
       const data = await chrome.storage.local.get(null);
@@ -83,7 +85,7 @@
 
     Promise.resolve().then(() => chrome.storage.local.get(settingsKey)).then(async data => {
       const settings = data[settingsKey] || {};
-      restoreReading.checked = settings.restoreReading === true;
+      restoreReading.checked = settings.showReadingChoices !== false;
       readingNotice.checked = settings.showReadingNotice !== false;
       readingExpiry.checked = settings.readingExpiryEnabled !== false;
       readingMaxAge.value = maxAgeHours(settings);
@@ -106,7 +108,7 @@
           previous = data[settingsKey] || {};
           const hours = Number(readingMaxAge.value);
           const savedHours = Number.isInteger(hours) && hours >= 1 && hours <= 8760 ? hours : maxAgeHours(previous);
-          const next = { ...previous, restoreReading: restoreReading.checked, showReadingNotice: readingNotice.checked,
+          const next = { ...previous, showReadingChoices: restoreReading.checked, showReadingNotice: readingNotice.checked,
             readingExpiryEnabled: readingExpiry.checked, readingMaxAgeHours: savedHours };
           delete next.readingMaxAgeDays;
           await chrome.storage.local.set({ [settingsKey]: next });

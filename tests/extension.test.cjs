@@ -31,14 +31,21 @@ test('installed MV3 extension uses separate execution worlds and real extension 
     });
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${id}/popup.html`);
+    assert.equal(await popup.title(), '即刻智能插件');
+    assert.equal(await popup.locator('h1').innerText(), '即刻智能插件');
+    assert.equal(await popup.evaluate(() => chrome.runtime.getManifest().name), '即刻智能插件');
     await popup.waitForFunction(() => !document.querySelector('#restore-reading').disabled);
-    assert.equal(await popup.locator('#restore-reading').isChecked(), false);
+    assert.equal(await popup.locator('#restore-reading').isChecked(), true);
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto('https://web.okjike.com/following');
     await page.waitForSelector('[data-jkn-post]');
     await page.bringToFront();
+    const chooser = page.locator('[data-jkn-reading-choices]');
+    await chooser.waitFor({ state: 'attached' });
+    await page.keyboard.press('Enter');
+    await chooser.waitFor({ state: 'detached' });
     await page.waitForTimeout(2600);
     const floating = page.locator('[data-jkn-floating]');
     await floating.locator('.ball img').evaluate(image => image.complete && image.naturalWidth > 0);
@@ -60,7 +67,7 @@ test('installed MV3 extension uses separate execution worlds and real extension 
     await floating.locator('[data-action="settings"]').click();
     await floating.locator('#reading-max-age').waitFor();
     assert.equal(await floating.locator('#reading-max-age').inputValue(), '24');
-    assert.equal(await floating.locator('#restore-reading').isChecked(), false);
+    assert.equal(await floating.locator('#restore-reading').isChecked(), true);
     await floating.locator('.close').click();
     assert.equal(await floating.locator('.overlay').evaluate(node => node.classList.contains('open')), false);
     await page.waitForTimeout(300);
@@ -82,17 +89,21 @@ test('installed MV3 extension uses separate execution worlds and real extension 
     assert.equal(retained.id, original.id);
     assert.equal(retained.offset, original.offset);
     assert.equal(retained.top, original.top);
-    await floating.locator('.ball').click();
-    await floating.locator('[data-action="restore"]').click();
+    await chooser.waitFor({ state: 'attached' });
+    assert.equal(retained.publishedAt, Date.parse('2026-11-20T06:30:00.000Z'));
+    await page.screenshot({ path: path.join(results, 'reading-choices.png') });
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await chooser.waitFor({ state: 'detached' });
     await page.locator('[data-jkn-reading-mask]').waitFor({ state: 'visible' });
     const statsDuringSearch = await worker.evaluate(() => JknStatsStore.read('account-a'));
     assert.ok(statsDuringSearch.totalPosts >= statsBefore.totalPosts, 'statistics survive a reload');
     const duringMs = statsDuringSearch.totalMs;
-    await page.waitForFunction(() => {
+    await page.waitForFunction(expectedOffset => {
       const card = document.querySelector('[data-jkn-post="post-2"]');
-      return card && Math.abs(card.getBoundingClientRect().top + 240) <= 2;
-    }, undefined, { timeout: 10000 });
-    assert.equal((await worker.evaluate(() => JknStatsStore.read('account-a'))).totalMs, duringMs, 'automatic search is excluded');
+      return card && Math.abs(card.getBoundingClientRect().top - expectedOffset) <= 2;
+    }, original.offset, { timeout: 10000 });
+    assert.equal((await worker.evaluate(() => JknStatsStore.read('account-a'))).totalMs, duringMs, 'search is excluded');
     await page.waitForTimeout(1700);
     const restored = await popup.evaluate(async () => (await chrome.storage.local.get(null))['jkn.reading.account-a:/following']);
     assert.equal(restored.id, original.id);
@@ -109,21 +120,18 @@ test('installed MV3 extension uses separate execution worlds and real extension 
     await page.waitForTimeout(500);
     await floating.locator('.ball').click();
     await floating.locator('[data-action="restore"]').click();
-    await page.waitForFunction(() => {
+    await page.waitForFunction(expectedOffset => {
       const card = document.querySelector('[data-jkn-post="post-2"]');
-      return card && Math.abs(card.getBoundingClientRect().top + 240) <= 2;
-    });
+      return card && Math.abs(card.getBoundingClientRect().top - expectedOffset) <= 2;
+    }, original.offset);
 
     // An existing note still renders without parentheses in the isolated world.
     await page.locator('[data-jkn-reading-mask]').waitFor({ state: 'detached' });
     await popup.evaluate(() => chrome.storage.local.set({ 'jkn.note.author': '朋友' }));
     await page.waitForFunction(() => [...document.querySelectorAll('.jkn-note')].some(node => node.textContent === '朋友'));
     // Popup controls act on the real content script, without a mock API.
-    await popup.locator('#restore-reading').check();
-    await popup.waitForFunction(() => document.querySelector('#reading-status').textContent.includes('已保存'));
     await popup.locator('#restore-reading').uncheck();
     await popup.waitForFunction(() => document.querySelector('#reading-status').textContent.includes('已保存'));
-    await page.waitForFunction(() => !document.querySelector('[data-jkn-reading-divider]'));
     await popup.locator('#clear-reading').click();
     await popup.waitForFunction(() => document.querySelector('#reading-status').textContent.includes('已清除'));
     const final = await popup.evaluate(() => chrome.storage.local.get(null));

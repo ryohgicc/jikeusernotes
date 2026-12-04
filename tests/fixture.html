@@ -28,8 +28,10 @@
           post.className = '_post_160sp_5';
           const id = wrapper.dataset.fixtureId;
           // Reproduce Jike's outer post host -> component {data:{id}} fiber chain.
-          post.__reactFiber$fixture = { memoizedProps: {}, return: { memoizedProps: { data: { id } }, return: null } };
-          post.innerHTML = '<a href="/u/author">示例作者</a><div class="content">示例动态</div>';
+          post.__reactFiber$fixture = { memoizedProps: {}, return: {
+            memoizedProps: { data: { id, createdAt: '2026-11-20T06:30:00.000Z' } }, return: null
+          } };
+          post.innerHTML = '<div class="_header_1mslw_49"><span class="_username_1ybpw_9"><a href="/u/author">示例作者</a></span></div><div class="_contentWrapper_1mslw_93"><div><div class="content _content_93yof_1">示例动态 ' + id + '</div></div></div>';
           wrapper.append(post);
         } else if (!active) wrapper.replaceChildren();
       }

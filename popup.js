@@ -25,12 +25,13 @@ function enableReadingControls() {
 
 async function refreshReadingCount() {
   const data = await chrome.storage.local.get(null);
-  const count = Object.keys(data).filter(key => key.startsWith(readingPrefix)).length;
+  const count = Object.entries(data).filter(([key]) => key.startsWith(readingPrefix))
+    .reduce((total, [, record]) => total + 1 + (record?.previous?.length || 0), 0);
   clearReading.textContent = `清除阅读位置（${count} 条）`;
 }
 
 chrome.storage.local.get(settingsKey).then(async data => {
-  restoreReading.checked = data[settingsKey]?.restoreReading === true;
+  restoreReading.checked = data[settingsKey]?.showReadingChoices !== false;
   readingNotice.checked = data[settingsKey]?.showReadingNotice !== false;
   readingExpiry.checked = data[settingsKey]?.readingExpiryEnabled !== false;
   readingMaxAge.value = maxAgeHours(data[settingsKey]);
@@ -54,7 +55,7 @@ for (const input of [restoreReading, readingNotice, readingExpiry, readingMaxAge
       const hours = Number(readingMaxAge.value);
       const savedHours = Number.isInteger(hours) && hours >= 1 && hours <= 8760 ? hours : maxAgeHours(previous);
       const next = {
-        ...previous, restoreReading: restoreReading.checked, showReadingNotice: readingNotice.checked,
+        ...previous, showReadingChoices: restoreReading.checked, showReadingNotice: readingNotice.checked,
         readingExpiryEnabled: readingExpiry.checked,
         readingMaxAgeHours: savedHours
       };

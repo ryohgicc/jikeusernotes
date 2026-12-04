@@ -50,7 +50,7 @@
       <p data-stats-note>仅统计前台浏览 · 动态停留 1 秒计入</p>
     </section>
   </nav>
-  <div class="overlay" role="dialog" aria-modal="true" aria-label="即刻私人备注设置"><div class="panel"></div></div>`;
+  <div class="overlay" role="dialog" aria-modal="true" aria-label="即刻智能插件设置"><div class="panel"></div></div>`;
 
   const ball = shadow.querySelector('.ball');
   const menu = shadow.querySelector('.menu');

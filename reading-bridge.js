@@ -16,14 +16,17 @@
     };
   }
 
-  function postId(node) {
+  function postMetadata(node) {
     const key = Object.keys(node).find(name => name.startsWith('__reactFiber$'));
     let fiber = key && node[key];
     for (let depth = 0; fiber && depth < 24; depth += 1, fiber = fiber.return) {
       const props = fiber.memoizedProps;
-      if (validId(props?.data?.id)) return props.data.id;
+      if (validId(props?.data?.id)) {
+        const publishedAt = typeof props.data.createdAt === 'string' ? Date.parse(props.data.createdAt) : NaN;
+        return { id: props.data.id, publishedAt };
+      }
       // The virtual wrapper receives {id, children}; its host node has no DOM id.
-      if (validId(props?.id) && props.children) return props.id;
+      if (validId(props?.id) && props.children) return { id: props.id };
     }
     return null;
   }
@@ -34,8 +37,15 @@
       if (![...post.classList].some(name => /^_post_[a-zA-Z0-9]+_\d+$/.test(name))) continue;
       const wrapper = post.parentElement;
       if (!wrapper || wrapper.closest('[role="dialog"]')) continue;
-      const id = postId(post) || postId(wrapper);
-      if (id && wrapper.getAttribute('data-jkn-post') !== id) wrapper.setAttribute('data-jkn-post', id);
+      const metadata = postMetadata(post) || postMetadata(wrapper);
+      if (!metadata) continue;
+      if (wrapper.dataset.jknPost !== metadata.id) {
+        delete wrapper.dataset.jknPublishedAt;
+        wrapper.dataset.jknPost = metadata.id;
+      }
+      if (Number.isFinite(metadata.publishedAt) && wrapper.dataset.jknPublishedAt !== String(metadata.publishedAt)) {
+        wrapper.dataset.jknPublishedAt = String(metadata.publishedAt);
+      }
     }
   }
 
