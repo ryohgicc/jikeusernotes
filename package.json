@@ -1,10 +1,10 @@
 {
   "name": "jikeusernotes",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "private": true,
   "description": "即刻网页版私人备注与阅读位置恢复",
   "scripts": {
-    "lint": "node --check content.js && node --check reading.js && node --check reading-bridge.js && node --check popup.js && node --check settings-panel.js && node --check floating.js && node --check loading-view.js && node --check stats.js && node --check stats-store.js && node --check stats-worker.js",
+    "lint": "node --check content.js && node --check reading.js && node --check reading-bridge.js && node --check popup.js && node --check settings-panel.js && node --check floating.js && node --check loading-view.js && node --check stats.js && node --check stats-store.js && node --check stats-worker.js && node --check follow-source.js && node --check follow-bridge.js && node --check follow-data.js && node --check follow-backup.js && node --check follow-worker.js",
     "test": "node --test tests/*.test.cjs"
   },
   "devDependencies": { "playwright": "1.65.1" }

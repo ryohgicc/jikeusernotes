@@ -1,0 +1,54 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>关注来源测试</title>
+<style>body{font:14px system-ui}article{margin:20px;padding:20px;border:1px solid #ccc}button,a{margin:10px} [role=dialog]{width:280px;padding:12px;border:1px solid #aaa}</style>
+<nav><a href="/following">首页</a><a id="self" href="/u/account-a"><span title="个人主页">我的主页</span></a></nav>
+<main></main><div id="portal"></div>
+<script>
+window.fixture = (() => {
+  let followed = false, failure = false;
+  const following = new Map();
+  const posts = {
+    first: { id:'first', type:'ORIGINAL_POST', user:{username:'author',screenName:'原作者'}, content:'让我决定关注的那条动态 <script>不可执行</'+'script>' },
+    second: { id:'second', type:'ORIGINAL_POST', user:{username:'author',screenName:'原作者'}, content:'把复杂的事情做简单，是产品设计里最难的一步。' },
+    repost: { id:'repost-1', type:'REPOST', user:{username:'sharer',screenName:'转发的人'}, content:'转发意见' }
+  };
+  posts.repost.target = posts.first;
+  const fiber = (node,data,parent) => node.__reactFiber$fixture = { memoizedProps:{data}, return:parent ? {memoizedProps:{data:parent},return:null}:null };
+  function button(user, data) {
+    const b=document.createElement('button');
+    function render(){const state=following.get(user.username)??followed;b.className=state?'_followedButton_1lqae_1':'_followButton_1lqae_14';b.textContent=state?'已关注':'关注';fiber(b,user,data);}
+    render();
+    b.onclick=event=>{event.stopPropagation();b.disabled=true;setTimeout(()=>{if(!failure)following.set(user.username,!(following.get(user.username)??followed));b.disabled=false;render();},80);};
+    return b;
+  }
+  function link(user,data,id){
+    const trigger=document.createElement('div');trigger.setAttribute('aria-haspopup','dialog');trigger.setAttribute('aria-controls','card');
+    const a=document.createElement('a');a.href='/u/'+user.username;a.textContent=user.screenName;a.id=id;fiber(a,user,data);
+    a.onpointerover=()=>card(user,trigger,data);a.onclick=e=>{e.preventDefault();history.pushState({},'',a.getAttribute('href'));dispatchEvent(new Event('jkn-navigation'));profile(user);};
+    trigger.append(a);return trigger;
+  }
+  function profile(user){document.querySelector('main').replaceChildren();document.querySelector('#portal').replaceChildren();const section=document.createElement('section');section.append(link(user,null,'profile-name'),button(user));document.querySelector('main').append(section);}
+  function card(user,trigger,data){
+    document.querySelectorAll('[aria-controls="card"]').forEach(n=>n.setAttribute('aria-expanded',String(n===trigger)));
+    // Each popover has its actual initiating target's ID, as in Mantine.
+    trigger.setAttribute('aria-controls','card-'+trigger.querySelector('a').id);
+    const portal=document.querySelector('#portal');portal.replaceChildren();
+    const c=document.createElement('div');c.id=trigger.getAttribute('aria-controls');c.setAttribute('role','dialog');c.className='mantine-HoverCard-dropdown';
+    const stack=document.createElement('div'),header=document.createElement('div');header.className='_header_yuyf0_1';
+    const a=document.createElement('a');a.href='/u/'+user.username;a.textContent=user.screenName;fiber(a,user,data);a.onclick=e=>{e.preventDefault();history.pushState({},'',a.getAttribute('href'));dispatchEvent(new Event('jkn-navigation'));profile(user);};
+    header.append(a);stack.append(header,button(user,data));c.append(stack);portal.append(c);
+  }
+  function feed(){
+    document.querySelector('main').replaceChildren();document.querySelector('#portal').replaceChildren();
+    for(const [name,data] of Object.entries(posts)){
+      const article=document.createElement('article');article.className='_post_160sp_5';fiber(article,data);
+      article.append(link(data.user,data,name+'-author'));const p=document.createElement('p');p.textContent=data.content;article.append(p,button(data.user,data));
+      if(data.target)article.append(link(data.target.user,data,'original-author'));
+      document.querySelector('main').append(article);
+    }
+  }
+  if (location.pathname === "/u/author") profile(posts.first.user); else feed();
+  return { feed, profile:()=>profile(posts.first.user), fail:value=>failure=value, following:value=>{followed=value;following.clear();},
+    account:user=>document.querySelector('#self').href='/u/'+user, posts,
+    openUnknown(){history.pushState({},'','/u/author');dispatchEvent(new Event('jkn-navigation'));profile(posts.first.user);} };
+})();
+</script></html>
