@@ -54,6 +54,7 @@
       <p>数据仅保存在本机，不随账号同步。卸载扩展前请先导出。</p>
     </section>`;
 
+    globalThis.JknFollowBackup?.mount(target.querySelector('.jkn-settings-panel'));
     const query = selector => target.querySelector(selector);
     const status = query('#status');
     const readingStatus = query('#reading-status');

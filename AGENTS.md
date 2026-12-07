@@ -16,6 +16,10 @@
 
 ## 文件与数据契约
 
+- `follow-bridge.js`：MAIN 环境仅仅读取已渲染 React props 中的用户与动态字段，标注来源并在原生点击前通知；不可访问 hooks、认证或内部缓存。
+- `follow-source.js` / `follow-data.js`：`jkn.followSource.<account>:<author>` 保存 `{version:1,postId,author,authorName,type,excerpt,followedAt,via?}`，只在关注状态稳定后写入。无来源不展示；按账号隔离；本页线索 10 分钟；取消关注或手动删除仅移除该来源。不得修改旧备注或阅读记录。
+- `follow-worker.js`：通过 openerTabId 与来源点击关联新标签页，短期线索只存 chrome.storage.session；10 秒内关联，同对象存在多条候选时拒绝关联，不新增权限。
+- `follow-backup.js`：工具栏与页面设置共用独立关注来源备份格式 `jike-follow-sources-v1`；导入先全量校验再单次写入，不允许其他命名空间。
 - `content.js`：昵称备注，`jkn.note.<username>` -> 备注原文。不要更改用户已有备注。
 - `reading-bridge.js`：页面 MAIN 环境，只读已渲染 React props 的动态 ID 与发布时间，在虚拟列表容器添加 `data-jkn-post` 与 `data-jkn-published-at`，不接触认证数据或内部查询缓存。
 - `reading.js`：`jkn.reading.<account>:<route>` 保留 `{version:1,id,offset,top,savedAt}`，新记录含 `visitId`、`visitedAt`、可选 `publishedAt` 与至多两条较早记录 `previous`。旧版单条记录兼容读取。此命名空间不得用于备注备份。

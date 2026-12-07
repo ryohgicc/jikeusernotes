@@ -1,18 +1,18 @@
 {
   "manifest_version": 3,
   "name": "即刻智能插件",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "即刻网页版私人备注、阅读位置记录和浏览统计，数据保存在本机。",
   "permissions": ["storage"],
   "background": { "service_worker": "stats-worker.js" },
   "content_scripts": [{
     "matches": ["https://web.okjike.com/*"],
-    "js": ["content.js", "settings-panel.js", "loading-view.js", "reading.js", "stats.js", "floating.js"],
+    "js": ["follow-data.js", "follow-backup.js", "content.js", "settings-panel.js", "loading-view.js", "reading.js", "stats.js", "floating.js", "follow-source.js"],
     "css": ["content.css"],
     "run_at": "document_idle"
   }, {
     "matches": ["https://web.okjike.com/*"],
-    "js": ["reading-bridge.js"],
+    "js": ["reading-bridge.js", "follow-bridge.js"],
     "world": "MAIN",
     "run_at": "document_idle"
   }],

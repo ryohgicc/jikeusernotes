@@ -121,3 +121,5 @@ document.querySelector('#import').addEventListener('change', async event => {
   } catch (error) { status.textContent = `导入失败：${error.message}`; }
   event.target.value = '';
 });
+
+globalThis.JknFollowBackup?.mount(document.body);

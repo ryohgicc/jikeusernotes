@@ -1,5 +1,5 @@
 'use strict';
-importScripts('stats-store.js');
+importScripts('stats-store.js', 'follow-worker.js');
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !['jkn.stats.get', 'jkn.stats.record'].includes(message?.type)) return;
   const url = sender.tab?.url || sender.url || '';
