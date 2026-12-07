@@ -21,11 +21,20 @@
       const data = fiber.memoizedProps?.data;
       if (!data || typeof data !== 'object') continue;
       if (!user && validId(data.username)) user = data.username;
-      // Comments are not the post that introduced the author.
-      if (data.targetId && data.user) break;
       if (validId(data.id) && validId(data.user?.username) && ['ORIGINAL_POST', 'REPOST'].includes(data.type)) {
+        // A quoted post has its own component before the enclosing repost.
+        // Keep climbing only through an explicit target chain to retain its sharer.
+        if (post) {
+          let target = data;
+          for (let level = 0; target && level < 5; level++, target = target.target) {
+            if (target.id === post.id && target.type === post.type) break;
+          }
+          if (!target || target.id !== post.id || target.type !== post.type) break;
+        }
         post = data;
-        break;
+      } else if (data.targetId && data.user) {
+        // Reposts also carry targetId; only non-post data is a comment boundary.
+        return { user, post: null };
       }
     }
     return { user, post };

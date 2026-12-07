@@ -9,7 +9,7 @@ window.fixture = (() => {
   const posts = {
     first: { id:'first', type:'ORIGINAL_POST', user:{username:'author',screenName:'原作者'}, content:'让我决定关注的那条动态 <script>不可执行</'+'script>' },
     second: { id:'second', type:'ORIGINAL_POST', user:{username:'author',screenName:'原作者'}, content:'把复杂的事情做简单，是产品设计里最难的一步。' },
-    repost: { id:'repost-1', type:'REPOST', user:{username:'sharer',screenName:'转发的人'}, content:'转发意见' }
+    repost: { id:'repost-1', type:'REPOST', targetId:'first', targetType:'ORIGINAL_POST', user:{username:'sharer',screenName:'转发的人'}, content:'转发意见' }
   };
   posts.repost.target = posts.first;
   const fiber = (node,data,parent) => node.__reactFiber$fixture = { memoizedProps:{data}, return:parent ? {memoizedProps:{data:parent},return:null}:null };
@@ -42,7 +42,11 @@ window.fixture = (() => {
     for(const [name,data] of Object.entries(posts)){
       const article=document.createElement('article');article.className='_post_160sp_5';fiber(article,data);
       article.append(link(data.user,data,name+'-author'));const p=document.createElement('p');p.textContent=data.content;article.append(p,button(data.user,data));
-      if(data.target)article.append(link(data.target.user,data,'original-author'));
+      if(data.target){
+        const original=link(data.target.user,data.target,'original-author');
+        original.querySelector('a').__reactFiber$fixture.return.return={memoizedProps:{data},return:null};
+        article.append(original);
+      }
       document.querySelector('main').append(article);
     }
   }

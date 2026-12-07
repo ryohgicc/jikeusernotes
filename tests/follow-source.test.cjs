@@ -142,3 +142,20 @@ test('clicking an old card while accounts switch cannot delete either account so
     assert.equal(s.data[key].postId,'first');assert.equal(s.data[other].postId,'second');
   }finally{await s.close();}
 });
+
+test('comment authors are not attributed to the containing post; unrelated ancestors cannot replace a source',async()=>{
+  for(const comment of [true,false]){
+    const s=await session();try{
+      const p=await s.open();
+      await p.evaluate(comment=>{
+        const link=document.querySelector('#first-author');
+        const fiber=link.__reactFiber$fixture;
+        if(comment)fiber.return={memoizedProps:{data:{id:'comment-1',targetId:'first',user:fixture.posts.first.user}},return:fiber.return};
+        else fiber.return.return={memoizedProps:{data:fixture.posts.second},return:null};
+      },comment);
+      await p.locator('#first-author').click();await p.locator('main button').click();
+      if(comment){await p.waitForTimeout(1300);assert.equal(s.data[key],undefined);}
+      else assert.equal((await waitSaved(p,s)).postId,'first');
+    }finally{await s.close();}
+  }
+});
